@@ -1,136 +1,334 @@
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <errno.h>
 #include <unistd.h>
-#include <netdb.h>
-#include <arpa/inet.h>
+#include <sys/wait.h>
+#include <sys/types.h>
 #include <sys/socket.h>
+#include <netdb.h>
 #include <ifaddrs.h>
+#include <arpa/inet.h>
+#include <net/if.h>
 
-void check_connectivity() {
-    printf("\nChecking internet connectivity...\n");
+#define BUFFER_SIZE 256
+#define DEFAULT_HOST "1.1.1.1"
 
-    int result = system("ping -c 1 -W 3 1.1.1.1");
+static void show_menu(void);
+static int read_line(char *buffer, size_t size);
+static int read_choice(int *choice);
+static int check_connectivity(void);
+static int dns_lookup(void);
+static int check_latency(void);
+static int network_information(void);
+static int run_ping(int count);
 
-    if (result == 0)
-        printf("\n[+] Internet is reachable!\n");
-    else
-        printf("\n[-] Connection failed!\n");
+static void show_menu(void)
+{
+    puts("\n======================================");
+    puts("       NETWORK DIAGNOSTIC TOOL");
+    puts("             VERSION 2.0");
+    puts("======================================");
+    puts("1. Check Internet Connectivity");
+    puts("2. DNS Lookup");
+    puts("3. Check Network Latency");
+    puts("4. Display Network Information");
+    puts("5. Exit");
+    printf("======================================\n");
+    printf("Enter your choice: ");
+    fflush(stdout);
 }
 
-void dns_lookup() {
-    char hostname[256];
+static int read_line(char *buffer, size_t size)
+{
+    if (fgets(buffer, (int)size, stdin) == NULL)
+        return 0;
+
+    size_t len = strlen(buffer);
+
+    if (len > 0 && buffer[len - 1] == '\n')
+        buffer[len - 1] = '\0';
+    else if (!feof(stdin))
+    {
+        int ch;
+        while ((ch = getchar()) != '\n' && ch != EOF)
+            ;
+        return -1;
+    }
+
+    return 1;
+}
+
+static int read_choice(int *choice)
+{
+    char input[BUFFER_SIZE];
+    char *end;
+    long value;
+
+    int result = read_line(input, sizeof(input));
+
+    if (result <= 0)
+        return result;
+
+    errno = 0;
+    value = strtol(input, &end, 10);
+
+    while (isspace((unsigned char)*end))
+        end++;
+
+    if (end == input || *end != '\0' ||
+        errno == ERANGE || value < 1 || value > 5)
+        return -1;
+
+    *choice = (int)value;
+    return 1;
+}
+
+static int run_ping(int count)
+{
+    char count_arg[16];
+
+    snprintf(count_arg, sizeof(count_arg), "%d", count);
+
+    fflush(stdout);
+
+    pid_t pid = fork();
+
+    if (pid < 0)
+    {
+        perror("Unable to start ping");
+        return -1;
+    }
+
+    if (pid == 0)
+    {
+        execlp("ping", "ping", "-c", count_arg,
+               "-W", "3", DEFAULT_HOST, (char *)NULL);
+
+        perror("Unable to execute ping");
+        _exit(127);
+    }
+
+    int status;
+
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno == EINTR)
+            continue;
+
+        perror("waitpid");
+        return -1;
+    }
+
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+
+    return -1;
+}
+
+static int check_connectivity(void)
+{
+    puts("\n[+] Checking internet connectivity...");
+
+    int result = run_ping(1);
+
+    if (result == 0)
+        puts("[+] Internet connection is reachable!");
+    else
+        puts("[-] Connectivity test failed or ping is unavailable.");
+
+    return result;
+}
+
+static int dns_lookup(void)
+{
+    char hostname[BUFFER_SIZE];
 
     printf("\nEnter domain name: ");
-    scanf("%255s", hostname);
+    fflush(stdout);
 
-    struct addrinfo hints = {0};
-    struct addrinfo *result, *rp;
-    char ip[INET6_ADDRSTRLEN];
+    int input_result = read_line(hostname, sizeof(hostname));
 
+    if (input_result <= 0)
+    {
+        puts("[-] Invalid or incomplete input.");
+        return -1;
+    }
+
+    if (hostname[0] == '\0')
+    {
+        puts("[-] Domain name cannot be empty.");
+        return -1;
+    }
+
+    struct addrinfo hints;
+    struct addrinfo *results = NULL;
+    struct addrinfo *current;
+
+    memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
-    int status = getaddrinfo(hostname, NULL, &hints, &result);
+    int status = getaddrinfo(hostname, NULL, &hints, &results);
 
-    if (status != 0) {
-        printf("\n[-] DNS lookup failed: %s\n",
-               gai_strerror(status));
-        return;
+    if (status != 0)
+    {
+        fprintf(stderr, "[-] DNS lookup failed: %s\n",
+                gai_strerror(status));
+        return -1;
     }
 
-    printf("\n[+] DNS lookup successful!\n");
+    puts("\n[+] DNS lookup successful!");
 
-    for (rp = result; rp != NULL; rp = rp->ai_next) {
-        void *address;
+    int found = 0;
 
-        if (rp->ai_family == AF_INET) {
-            address = &((struct sockaddr_in *)
-                        rp->ai_addr)->sin_addr;
-        } else if (rp->ai_family == AF_INET6) {
-            address = &((struct sockaddr_in6 *)
-                        rp->ai_addr)->sin6_addr;
-        } else {
-            continue;
+    for (current = results; current != NULL; current = current->ai_next)
+    {
+        char address[INET6_ADDRSTRLEN];
+        void *source = NULL;
+        const char *family = NULL;
+
+        if (current->ai_family == AF_INET)
+        {
+            source = &((struct sockaddr_in *)current->ai_addr)->sin_addr;
+            family = "IPv4";
         }
+        else if (current->ai_family == AF_INET6)
+        {
+            source = &((struct sockaddr_in6 *)current->ai_addr)->sin6_addr;
+            family = "IPv6";
+        }
+        else
+            continue;
 
-        inet_ntop(rp->ai_family, address, ip, sizeof(ip));
-        printf("IP Address: %s\n", ip);
+        if (inet_ntop(current->ai_family, source,
+                      address, sizeof(address)) != NULL)
+        {
+            printf("%s Address: %s\n", family, address);
+            found++;
+        }
     }
 
-    freeaddrinfo(result);
+    freeaddrinfo(results);
+
+    if (found == 0)
+        puts("[-] No printable IP addresses were found.");
+
+    return found > 0 ? 0 : -1;
 }
 
-void check_latency() {
-    printf("\nChecking network latency...\n");
-    system("ping -c 4 -W 3 1.1.1.1");
+static int check_latency(void)
+{
+    puts("\n[+] Measuring network latency...");
+    puts("[+] Sending four ping requests...");
+
+    int result = run_ping(4);
+
+    if (result == 0)
+        puts("[+] Latency test completed.");
+    else
+        puts("[-] Latency test failed or was interrupted.");
+
+    return result;
 }
 
-void network_information() {
-    struct ifaddrs *interfaces, *ifa;
-    char address[INET6_ADDRSTRLEN];
+static int network_information(void)
+{
+    struct ifaddrs *interfaces = NULL;
+    struct ifaddrs *current;
 
-    if (getifaddrs(&interfaces) == -1) {
+    if (getifaddrs(&interfaces) == -1)
+    {
         perror("getifaddrs");
-        return;
+        return -1;
     }
 
-    printf("\n--- NETWORK INFORMATION ---\n");
+    puts("\n========== NETWORK INFORMATION ==========");
 
-    for (ifa = interfaces; ifa != NULL; ifa = ifa->ifa_next) {
-        if (ifa->ifa_addr == NULL)
+    int found = 0;
+
+    for (current = interfaces; current != NULL; current = current->ifa_next)
+    {
+        if (current->ifa_addr == NULL)
             continue;
 
-        int family = ifa->ifa_addr->sa_family;
+        int family = current->ifa_addr->sa_family;
 
-        if (family == AF_INET || family == AF_INET6) {
-            void *addr;
+        if (family != AF_INET && family != AF_INET6)
+            continue;
 
-            if (family == AF_INET)
-                addr = &((struct sockaddr_in *)
-                         ifa->ifa_addr)->sin_addr;
-            else
-                addr = &((struct sockaddr_in6 *)
-                         ifa->ifa_addr)->sin6_addr;
+        char address[INET6_ADDRSTRLEN];
+        void *source = NULL;
+        const char *type = NULL;
 
-            inet_ntop(family, addr, address, sizeof(address));
-
-            printf("\nInterface: %s\n", ifa->ifa_name);
-            printf("Address: %s\n", address);
+        if (family == AF_INET)
+        {
+            source = &((struct sockaddr_in *)
+                       current->ifa_addr)->sin_addr;
+            type = "IPv4";
         }
+        else
+        {
+            source = &((struct sockaddr_in6 *)
+                       current->ifa_addr)->sin6_addr;
+            type = "IPv6";
+        }
+
+        if (inet_ntop(family, source, address, sizeof(address)) == NULL)
+        {
+            perror("inet_ntop");
+            continue;
+        }
+
+        printf("\nInterface : %s\n", current->ifa_name);
+        printf("Type      : %s\n", type);
+        printf("Address   : %s\n", address);
+        printf("Status    : %s\n",
+               (current->ifa_flags & IFF_UP) ? "UP" : "DOWN");
+
+        found++;
     }
 
     freeifaddrs(interfaces);
+
+    if (found == 0)
+        puts("[-] No network addresses found.");
+
+    puts("\n=========================================");
+
+    return found > 0 ? 0 : -1;
 }
 
-void show_menu() {
-    printf("\n====================================\n");
-    printf("       NETWORK DIAGNOSTIC TOOL\n");
-    printf("====================================\n");
-    printf("1. Check Internet Connectivity\n");
-    printf("2. DNS Lookup\n");
-    printf("3. Check Network Latency\n");
-    printf("4. Display Network Information\n");
-    printf("5. Exit\n");
-    printf("====================================\n");
-    printf("Enter your choice: ");
-}
-
-int main() {
+int main(void)
+{
     int choice;
 
-    printf("\nWelcome to Network Diagnostic Tool!\n");
+    puts("\nWelcome to Network Diagnostic Tool 2.0");
 
-    while (1) {
+    while (1)
+    {
         show_menu();
 
-        if (scanf("%d", &choice) != 1) {
-            printf("\nInvalid input!\n");
-            return 1;
+        int result = read_choice(&choice);
+
+        if (result == 0)
+        {
+            puts("\nInput closed. Exiting safely.");
+            return 0;
         }
 
-        switch (choice) {
+        if (result < 0)
+        {
+            puts("[-] Invalid input! Enter a number from 1 to 5.");
+            continue;
+        }
+
+        switch (choice)
+        {
             case 1:
                 check_connectivity();
                 break;
@@ -148,14 +346,9 @@ int main() {
                 break;
 
             case 5:
-                printf("\nThank you for using Network Diagnostic Tool!\n");
+                puts("\nThank you for using Network Diagnostic Tool 2.0!");
                 return 0;
-
-            default:
-                printf("\nInvalid choice! Try again.\n");
         }
     }
-
-    return 0;
 }
 

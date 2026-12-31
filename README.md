@@ -17,7 +17,7 @@ A lightweight network diagnostic utility developed using C.
 
 ## Installation
 
-git clone https://github.com/battlegamelover/Network-Diagnostic-Tool.git
+git clone https://github.com/battlegamelover-design-design/Network-Diagnostic-Tool.git
 
 cd Network-Diagnostic-Tool
 
@@ -33,5 +33,5 @@ clang network_diagnostic.c -o network_diagnostic
 For educational purposes and authorized network diagnostics only.
 
 ## Developer
-battlegamelover
+battlegamelover-design-design
 EOF
