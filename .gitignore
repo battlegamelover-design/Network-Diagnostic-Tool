@@ -1,2 +1,6 @@
 network_diagnostic
+network_diagnostic_debug
 network_diagnostic_v1_backup.c
+*.o
+*.out
+*.dSYM/

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - cc: gcc
+            debug_cflags: "-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wformat=2 -Werror -g -O1 -fsanitize=address,undefined"
+          - cc: clang
+            debug_cflags: "-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wformat=2 -Werror -g -O1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install compiler if needed
+        run: |
+          if ! command -v "${{ matrix.cc }}" >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y "${{ matrix.cc }}"
+          fi
+
+      - name: Build with strict warnings
+        run: make CC="${{ matrix.cc }}" CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wformat=2 -Werror -O2"
+
+      - name: Run offline smoke tests
+        run: make CC="${{ matrix.cc }}" DEBUG_CFLAGS="${{ matrix.debug_cflags }}" test
