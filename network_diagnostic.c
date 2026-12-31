@@ -14,6 +14,9 @@
 #include <ifaddrs.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#ifndef IFF_UP
+#define IFF_UP 0x1
+#endif
 
 #define BUFFER_SIZE 256
 #define DEFAULT_HOST "1.1.1.1"
